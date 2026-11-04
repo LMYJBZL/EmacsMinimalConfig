@@ -506,6 +506,9 @@ Snippets 由本 Org 生成；=custom.el= 和 =abbrev_defs= 由 Emacs 保存，�
 
 *** Display line numbers
 
+超过 1 MiB 或 8000 行的缓冲区不自动显示行号。判断始终覆盖完整缓冲区，
+不受局部缩窄影响；行数只检查到上限，避免扫描整篇长文稿。
+
 #+begin_src emacs-lisp
 (defvar my/line-number-large-file-size (* 1024 1024)
   "Disable line numbers for files larger than this many bytes.")
@@ -515,10 +518,16 @@ Snippets 由本 Org 生成；=custom.el= 和 =abbrev_defs= 由 Emacs 保存，�
 
 (defun my/display-line-numbers-mode-maybe ()
   "Enable line numbers unless the current buffer is large."
-  (unless (or (> (buffer-size) my/line-number-large-file-size)
-              (> (count-lines (point-min) (point-max))
-                 my/line-number-large-buffer-lines))
-    (display-line-numbers-mode 1)))
+  (save-restriction
+    (widen)
+    (display-line-numbers-mode
+     (if (or (> (1- (position-bytes (point-max))) my/line-number-large-file-size)
+             (save-excursion
+               (goto-char (point-min))
+               (forward-line my/line-number-large-buffer-lines)
+               (< (point) (point-max))))
+         -1
+       1))))
 
 (use-package display-line-numbers
   :ensure nil
@@ -1017,6 +1026,7 @@ LaTeX 宏、环境和交叉引用使用 Vertico 原生网格，每栏九行。
 栏宽与栏数随候选长度和可用宽度计算，frame 宽度不变。
 原生网格可能截短显示标签，Tab 仍填入完整候选。
 文件与符号使用带编号的反向列表；普通命令和其他候选使用反向列表。
+位置补全和片段选择也使用带编号的反向列表，给标签上下文和文献标题留出宽度。
 目录提纲使用独立缓冲区。
 =Tab= 填入选中项，=RET= 确认，=C-j= 提交自己输入的内容。
 文件选择中 =RET= 进入选中的目录，=M-DEL= 删除一层路径。
@@ -1066,6 +1076,8 @@ LaTeX 宏、环境和交叉引用使用 Vertico 原生网格，每栏九行。
         '((consult-outline buffer indexed)
           (consult-buffer reverse indexed (vertico-resize . nil))
           (consult-xref grid indexed)
+          (completion-at-point reverse indexed)
+          (yas-insert-snippet reverse indexed)
           (TeX-insert-macro grid indexed)
           (LaTeX-environment grid indexed)
           (LaTeX-section flat indexed)))
@@ -1189,6 +1201,12 @@ LaTeX 宏、环境和交叉引用使用 Vertico 原生网格，每栏九行。
 
 *** Consult
 
+最近文件名称用哈希表检查冲突及候选归属，避免每次打开 =C-x b= 时反复遍历
+整份列表。同名文件仍显示最短可区分目录；标签与真实文件名碰撞时使用完整路径。
+=M-s r= 使用 ripgrep 搜索当前项目；不在项目中时搜索当前目录，=C-u M-s r=
+可指定目录。搜索遵循 ripgrep 的忽略规则；候选预览沿用 0.4 秒延迟。
+有历史记录的输入提示中按 =M-r=，可用现有匹配方式筛选该提示的历史输入。
+
 #+begin_src emacs-lisp
 (use-package embark-consult
   :if (or (not noninteractive)
@@ -1214,6 +1232,7 @@ LaTeX 宏、环境和交叉引用使用 Vertico 原生网格，每栏九行。
   :bind (("M-s f" . consult-find)
          ("M-s c" . consult-locate)
          ("M-s g" . consult-grep)
+         ("M-s r" . consult-ripgrep)
          ("M-s l" . consult-line)
         ("C-x b" . consult-buffer)
         ("C-c b" . consult-buffer)
@@ -1222,7 +1241,9 @@ LaTeX 宏、环境和交叉引用使用 Vertico 原生网格，每栏九行。
          ("M-g M-g" . consult-goto-line)
          ("M-g o" . consult-outline)
          ("M-g m" . consult-mark)
-         ("M-g i" . consult-imenu))
+         ("M-g i" . consult-imenu)
+         :map minibuffer-local-map
+         ("M-r" . consult-history))
   :config
   (consult-customize
    consult-theme :preview-key '(:debounce 0.2 any)
@@ -1239,8 +1260,13 @@ LaTeX 宏、环境和交叉引用使用 Vertico 原生网格，每栏九行。
 Only repeated basenames need parent directories.  Shared directory suffixes
 are omitted, and the original paths remain the opening/preview targets.
 OTHER-FILES participate in name conflicts without becoming candidates."
-    (let ((groups (make-hash-table :test #'equal)) items)
-      (dolist (file (delete-dups (append files other-files)))
+    (let ((groups (make-hash-table :test #'equal))
+          (file-set (make-hash-table :test #'equal))
+          (label-counts (make-hash-table :test #'equal))
+          items)
+      (dolist (file files) (puthash file t file-set))
+      ;; Copy both lists before removing duplicates; OTHER-FILES is caller data.
+      (dolist (file (delete-dups (append files other-files nil)))
         (let ((item (cons (file-name-nondirectory file) file)))
           (push item items)
           (push item (gethash (car item) groups))))
@@ -1275,13 +1301,13 @@ OTHER-FILES participate in name conflicts without becoming candidates."
                                    "/"))))))))
        groups)
       ;; A literal filename such as "paper.tex<draft>" must stay unambiguous.
+      ;; Count before changing labels, so every collision uses its full path.
       (dolist (item items)
-        (when (cl-some (lambda (other)
-                        (and (not (eq item other))
-                             (equal (car item) (car other))))
-                      items)
+        (puthash (car item) (1+ (gethash (car item) label-counts 0)) label-counts))
+      (dolist (item items)
+        (when (> (gethash (car item) label-counts) 1)
           (setcar item (cdr item))))
-      (seq-filter (lambda (item) (member (cdr item) files)) (nreverse items))))
+      (seq-filter (lambda (item) (gethash (cdr item) file-set)) (nreverse items))))
 
   ;; Consult accepts (DISPLAY . PATH) pairs.  Keep its native filtering,
   ;; ordering, file category and preview; only this buffer source uses labels.
@@ -1365,6 +1391,9 @@ Embark integrates with Consult and Vertico to provide context-sensitive actions 
 
 *** Flymake
 
+=C-c ! t= 只切换当前文档的行尾诊断显示，不改变其他文档的设置。
+LaTeX 自动检查仅在本地且能找到 =chktex= 时启用。
+
 #+begin_src emacs-lisp
 (use-package flymake
   :ensure nil
@@ -1387,13 +1416,13 @@ Embark integrates with Consult and Vertico to provide context-sensitive actions 
   (setq flymake-wrap-around nil)
   (setq flymake-no-changes-timeout 0.8)
   (defun toggle-flymake-diagnostics-at-eol ()
-    "Toggle the display of Flymake diagnostics at the end of the line
-      and restart Flymake to apply the changes."
+    "Toggle end-of-line diagnostics in this buffer and refresh active Flymake."
     (interactive)
-    (setq flymake-show-diagnostics-at-end-of-line
-          (not flymake-show-diagnostics-at-end-of-line))
-    (flymake-mode -1) ;; Disable Flymake
-    (flymake-mode 1)  ;; Re-enable Flymake
+    (setq-local flymake-show-diagnostics-at-end-of-line
+                (not flymake-show-diagnostics-at-end-of-line))
+    (when flymake-mode
+      (flymake-mode -1)
+      (flymake-mode 1))
     (message "Flymake diagnostics at end of line: %s"
              (if flymake-show-diagnostics-at-end-of-line
                  "Enabled" "Disabled")))
@@ -1408,6 +1437,8 @@ Embark integrates with Consult and Vertico to provide context-sensitive actions 
 
 使用 Ispell 的原生程序选择；找不到外部拼写程序时不启用 Flyspell。
 首次进入文本模式时才加载拼写模块，检查频率与 LaTeX 的文本筛选规则保留。
+释放 Flyspell 对 =C-M-i=、=C-.=、=C-;= 的占用，分别留给补全、Embark 和 Iedit。
+拼写修正仍可使用 =C-c $=。
 
 #+begin_src emacs-lisp
 (use-package flyspell
@@ -1430,6 +1461,8 @@ Embark integrates with Consult and Vertico to provide context-sensitive actions 
   (setq flyspell-issue-message-flag nil
         flyspell-issue-welcome-flag nil
         ispell-silently-savep t)
+  (dolist (key '("C-M-i" "C-." "C-;"))
+    (define-key flyspell-mode-map (kbd key) nil))
   (add-to-list 'ispell-skip-region-alist '(":\\(PROPERTIES\\|LOGBOOK\\):" . ":END:"))
   (add-to-list 'ispell-skip-region-alist '("#\\+BEGIN_SRC" . "#\\+END_SRC"))
   (add-to-list 'ispell-skip-region-alist '("#\\+BEGIN_EXAMPLE" . "#\\+END_EXAMPLE")))
@@ -1450,10 +1483,12 @@ Embark integrates with Consult and Vertico to provide context-sensitive actions 
   :if (or (not noninteractive) (locate-library "yasnippet"))
   :defer t
   ;; :diminish (yas-minor-mode)
-  :commands (yas-minor-mode yas-expand)
+  :commands (yas-minor-mode yas-expand yas-insert-snippet)
   :init
   (setq yas-snippet-dirs
-        (list my/snippets-dir))
+        (list my/snippets-dir)
+        ;; Use the same Vertico/Orderless interface for every snippet chooser.
+        yas-prompt-functions '(yas-completing-prompt))
   :config
   ;; (add-hook 'yas-minor-mode-hook (lambda () (yas-activate-extra-mode 'fundamental-mode)))
   ;; Suppress warning for yasnippet code.
@@ -1494,10 +1529,18 @@ Keep empty path components so Kpathsea still searches its default paths."
 正文、选区和数学行首使用原生缩进；=C-u Tab= 始终直接缩进。
 Tab 不触发普通命令补全，数学公式退出后反复按 Tab 保持原位。
 
-普通补全使用 AUCTeX 原生命令，在迷你缓冲区通过 Vertico 选择：
+普通补全使用 AUCTeX 提供的候选，在迷你缓冲区通过 Vertico 选择：
 
+- =C-M-i=：补全光标前的命令名或当前位置的参数内容，不插入整套宏参数。
+- 在 =\ref{...}=、=\eqref{...}= 和 =\cite{...}= 等参数内按 =C-M-i=，
+  选择标签或文献键；RefTeX 提供跨文件索引，候选旁显示上下文或文献标题。
+- 文献键可逐个补全，用逗号分隔；已输入的其他键保留。
 - =C-c C-m=（也可 =C-c RET=）：插入宏，按需要询问参数。
 - =C-c C-e=：AUCTeX 原生环境插入。
+- =C-c y=：选择当前上下文可用的片段，无需先记住触发词。
+
+位置补全通过 Consult 的公开接口显示，候选仍来自 AUCTeX；
+这里只在 LaTeX 缓冲区启用，其他模式继续使用自己的补全界面。
 
 =C-c C-f= 保留 AUCTeX 原生字体按键，随后按一个键选择字体命令。
 
@@ -1838,6 +1881,9 @@ AUCTeX 从当前缓冲区展开编译命令，不会自动继承主文件的引�
   ;; AUCTeX's Flymake backend calls ChkTeX.  Keep the warning filters from the
   ;; old manual ChkTeX command, but attach them to the live Flymake checker.
   (setq LaTeX-flymake-chktex-options '("-n2" "-n3" "-n9" "-n18"))
+  ;; Native CAPF annotations use RefTeX's document and bibliography data.
+  (setq LaTeX-label-annotation-max-length 60
+        LaTeX-bib-annotation-max-length 80)
 
   (when (file-exists-p "/Applications/Skim.app/Contents/SharedSupport/displayline")
     (setq TeX-view-program-selection '((output-pdf "Skim"))
@@ -1855,8 +1901,16 @@ AUCTeX 从当前缓冲区展开编译命令，不会自动继承主文件的引�
     (setq-local TeX-command-default "LaTeXMk")
     (LaTeX-math-mode 1)
     (visual-line-mode 1)
-    (flymake-mode 1)
+    ;; The bundled backend launches local ChkTeX; remote projects may have
+    ;; different include files and settings and need their own checker setup.
+    (when (and (not (file-remote-p default-directory))
+               (executable-find "chktex"))
+      (flymake-mode 1))
     (setq-local tab-always-indent t)
+    (when (fboundp 'consult-completion-in-region)
+      (setq-local completion-in-region-function #'consult-completion-in-region))
+    (local-set-key (kbd "C-M-i") #'completion-at-point)
+    (local-set-key (kbd "C-c y") #'yas-insert-snippet)
     (dolist (key '("TAB" "<tab>"))
       (local-set-key (kbd key) #'my/latex-tab))
     (local-set-key (kbd "DEL") #'my/latex-backspace)
@@ -1930,6 +1984,10 @@ visibility, and files outside Notes are left alone."
 
 **** refTeX
 
+引用菜单按标签类型复用选择缓冲区，通过 RefTeX 新增标签后自动更新。
+=C-c )= 和 =C-c [= 保留 RefTeX 专用引用菜单；参数内的 =C-M-i= 使用统一候选界面。
+外部编辑导致索引过期时，用 =M-x reftex-parse-all= 重建当前主文档的索引。
+
 #+begin_src emacs-lisp
 (use-package reftex
   :ensure nil
@@ -1938,6 +1996,8 @@ visibility, and files outside Notes are left alone."
   :hook (LaTeX-mode . reftex-mode)
   :config
   (setq reftex-plug-into-AUCTeX t
+        reftex-use-multiple-selection-buffers t
+        reftex-auto-update-selection-buffers t
         ;; reftex-texpath-environment-variables '((getenv "TEXINPUTS"))
         ;; reftex-bibpath-environment-variables '((getenv "BIBINPUTS"))
         ;; reftex-default-bibliography '("~/Documents/Notes/TeX/bib/article.bib")
@@ -2373,6 +2433,9 @@ Need-to-have for programmers.
 
 **** Org
 
+普通 Org 编辑不提前加载导出后端；第一次使用 =C-c C-e= 或导出命令时，
+由 Org 原生机制加载已配置的格式。Babel 的语言支持保留。
+
 #+begin_src emacs-lisp
 (defun my/org-babel-confirm-outside-org-directory (_language _body)
   "Return non-nil when Babel evaluation should ask for confirmation.
@@ -2438,8 +2501,6 @@ Org files elsewhere always require confirmation."
   (org-confirm-babel-evaluate #'my/org-babel-confirm-outside-org-directory)
 
   :config
-  (require 'org-indent)
-  (require 'ox-latex)
   ;; 加载 Babel 语言支持
   (org-babel-do-load-languages
    'org-babel-load-languages
@@ -2556,6 +2617,7 @@ Org files elsewhere always require confirmation."
 #+begin_src emacs-lisp
 (use-package diff-mode
   :ensure nil
+  :defer t
   :config
   (setq diff-default-read-only t)
   (setq diff-advance-after-apply-hunk t)
@@ -2879,6 +2941,9 @@ AUCTeX 的 =LaTeX-mode= 会继承这套片段。
 ,* 使用
 
 输入触发词后按 =Tab= 展开；继续按 =Tab= 跳到下一个填写位置。
+忘记触发词时，可按 =C-c y= 在统一候选界面中选择当前上下文可用的片段。
+数学片段的填写位置为空，不预填 =x=、=a=、=P(x)= 等示例文字；
+=Shift-Tab= 返回上一个填写位置。命令、括号和 =\given= 等公式结构保留。
 修改 Org 中的片段后，先 tangle，再执行 =M-x yas-reload-all=。
 =inn/=、=norm/=、=set/=、=abs/=、=frac/= 只在数学环境内生效。
 其他片段在数学环境外展开。
@@ -3039,7 +3104,7 @@ $0
 # type: command
 # condition: (and (fboundp 'texmathp) (texmathp))
 # --
-(yas-expand-snippet "\\abs*{${1:x}}$0")
+(yas-expand-snippet "\\abs*{$1}$0")
 #+end_src
 
 *** frac/ — Fraction
@@ -3053,7 +3118,7 @@ $0
 # type: command
 # condition: (and (fboundp 'texmathp) (texmathp))
 # --
-(yas-expand-snippet "\\frac{${1:a}}{${2:b}}$0")
+(yas-expand-snippet "\\frac{$1}{$2}$0")
 #+end_src
 
 *** inn/ — Inner product
@@ -3067,7 +3132,7 @@ $0
 # type: command
 # condition: (and (fboundp 'texmathp) (texmathp))
 # --
-(yas-expand-snippet "\\innerp*{${1:\\xi}}{${2:\\eta}}$0")
+(yas-expand-snippet "\\innerp*{$1}{$2}$0")
 #+end_src
 
 *** norm/ — Norm
@@ -3081,7 +3146,7 @@ $0
 # type: command
 # condition: (and (fboundp 'texmathp) (texmathp))
 # --
-(yas-expand-snippet "\\norm{${1:x}}$0")
+(yas-expand-snippet "\\norm{$1}$0")
 #+end_src
 
 *** set/ — Set builder
@@ -3095,7 +3160,7 @@ $0
 # type: command
 # condition: (and (fboundp 'texmathp) (texmathp))
 # --
-(yas-expand-snippet "\\Set*{${1:x} \\given ${2:P(x)}}$0")
+(yas-expand-snippet "\\Set*{$1 \\given $2}$0")
 #+end_src
 
 ** 环境
@@ -3111,8 +3176,8 @@ $0
 # condition: (not (and (fboundp 'texmathp) (texmathp)))
 # --
 \begin{align*}
-${1:a} &= ${2:b} \\\\
-${3:c} &= ${4:d}
+$1 &= $2 \\\\
+$3 &= $4
 \end{align*}
 $0
 #+end_src
@@ -3128,7 +3193,7 @@ $0
 # condition: (not (and (fboundp 'texmathp) (texmathp)))
 # --
 \[
-${1:x}
+$1
 \]
 $0
 #+end_src
@@ -3144,7 +3209,7 @@ $0
 # condition: (not (and (fboundp 'texmathp) (texmathp)))
 # --
 \begin{${1:align*}}
-${2:a=b}
+$2
 \end{$1}
 $0
 #+end_src
@@ -3160,8 +3225,8 @@ $0
 # condition: (not (and (fboundp 'texmathp) (texmathp)))
 # --
 \begin{equation}
-\label{eq:${1:main}}
-${2:a=b}
+\label{eq:$1}
+$2
 \end{equation}
 $0
 #+end_src
@@ -3196,7 +3261,7 @@ $0
 # type: command
 # condition: (not (and (fboundp 'texmathp) (texmathp)))
 # --
-(yas-expand-snippet "\\\\(${1:x}\\\\)$0")
+(yas-expand-snippet "\\\\($1\\\\)$0")
 #+end_src
 
 *** item/ — Itemized list
@@ -3260,8 +3325,8 @@ $0
 # condition: (not (and (fboundp 'texmathp) (texmathp)))
 # --
 \begin{tikzcd}
-${1:A} \arrow[r, "${5:\phi}"] \arrow[d, "${7:f}"'] & ${2:B} \arrow[d, "${8:g}"] \\\\
-${3:C} \arrow[r, "${6:\psi}"'] & ${4:D}
+$1 \arrow[r, "$5"] \arrow[d, "$7"'] & $2 \arrow[d, "$8"] \\\\
+$3 \arrow[r, "$6"'] & $4
 \end{tikzcd}
 $0
 #+end_src
@@ -3314,6 +3379,8 @@ $0
 升级扩展包或修改补全时，先在独立目录生成并加载配置，再执行下方代码块。
 此块仅定义测试，不生成运行文件，也不在启动时执行。
 随后用 =M-x ert=，选择 =^my/config-=；测试在临时缓冲区运行，不访问文稿。
+共 20 项检查，也覆盖行号的大小/行数边界、缩窄状态、最近文件的同名标签，
+以及诊断显示开关的缓冲区隔离。
 
 #+begin_src emacs-lisp :tangle no :results silent
 (require 'ert)
@@ -3321,6 +3388,84 @@ $0
 (require 'tex)
 (require 'yasnippet)
 (require 'consult)
+
+(ert-deftest my/config-flymake-display-is-buffer-local ()
+  (require 'flymake)
+  (let ((original (default-value 'flymake-show-diagnostics-at-end-of-line))
+        (other (generate-new-buffer " *Config other diagnostics*")))
+    (unwind-protect
+        (with-temp-buffer
+          (setq-local flymake-show-diagnostics-at-end-of-line nil)
+          ;; Toggling display must not start a checker in a disabled buffer.
+          (toggle-flymake-diagnostics-at-eol)
+          (should flymake-show-diagnostics-at-end-of-line)
+          (should-not flymake-mode)
+          (should (eq original (default-value 'flymake-show-diagnostics-at-end-of-line)))
+          (with-current-buffer other
+            (should (eq original flymake-show-diagnostics-at-end-of-line)))
+          ;; With Flymake active, its native restart must refresh the overlays.
+          (insert "test\n")
+          (setq-local flymake-diagnostic-functions
+                      (list (lambda (report &rest _)
+                              (funcall report
+                                       (list (flymake-make-diagnostic
+                                              (current-buffer) 1 5 :warning "Test warning"))))))
+          (flymake-mode 1)
+          (flymake-start)
+          (should (flymake-diagnostics))
+          (toggle-flymake-diagnostics-at-eol)
+          (flymake-start)
+          (should flymake-mode)
+          (should-not flymake-show-diagnostics-at-end-of-line)
+          (should (flymake-diagnostics))
+          (should (eq original (default-value 'flymake-show-diagnostics-at-end-of-line))))
+      (kill-buffer other))))
+
+(ert-deftest my/config-line-number-limits ()
+  (let ((my/line-number-large-file-size 30)
+        (my/line-number-large-buffer-lines 3))
+    (dolist (example `(("" . t) ("a\nb\nc" . t) ("a\nb\nc\n" . t)
+                       ("a\nb\nc\nd" . nil)
+                       (,(make-string 31 ?x) . nil)
+                       (,(make-string 11 ?中) . nil)))
+      (with-temp-buffer
+        (insert (car example))
+        (let ((origin (point)))
+          (my/display-line-numbers-mode-maybe)
+          (should (eq (and display-line-numbers-mode t) (cdr example)))
+          (should (= origin (point)))))))
+  ;; Narrowing must neither bypass the limit nor be lost after the check.
+  (with-temp-buffer
+    (insert "a\nb\nc\nd")
+    (narrow-to-region 3 4)
+    (display-line-numbers-mode 1)
+    (let ((my/line-number-large-buffer-lines 3)
+          (origin (point)))
+      (my/display-line-numbers-mode-maybe)
+      (should-not display-line-numbers-mode)
+      (should (= (point-min) 3))
+      (should (= (point-max) 4))
+      (should (= (point) origin)))))
+
+(ert-deftest my/config-recent-file-labels ()
+  (let* ((files (list "/tmp/稿一/common/paper.tex" "/tmp/稿二/common/paper.tex"
+                      "/tmp/notes/unique.org" "/tmp/稿一/common/paper.tex"))
+         (others (list "/tmp/archive/unique.org" "/tmp/notes/unique.org"
+                       "/tmp/archive/unique.org"))
+         (saved-files (copy-sequence files))
+         (saved-others (copy-sequence others)))
+    (should (equal (my/consult-short-file-items files others)
+                   '(("paper.tex<稿一>" . "/tmp/稿一/common/paper.tex")
+                     ("paper.tex<稿二>" . "/tmp/稿二/common/paper.tex")
+                     ("unique.org<notes>" . "/tmp/notes/unique.org"))))
+    (should (equal files saved-files))
+    (should (equal others saved-others)))
+  (should (equal (my/consult-short-file-items
+                  '("/tmp/draft/paper.tex" "/tmp/final/paper.tex"
+                    "/tmp/notes/paper.tex<draft>"))
+                 '(("/tmp/draft/paper.tex" . "/tmp/draft/paper.tex")
+                   ("paper.tex<final>" . "/tmp/final/paper.tex")
+                   ("/tmp/notes/paper.tex<draft>" . "/tmp/notes/paper.tex<draft>")))))
 
 (defmacro my/config-with-latex (text &rest body)
   "Run BODY in a temporary LaTeX buffer at the @@ marker in TEXT."
@@ -3426,18 +3571,177 @@ $0
     (should (string-match-p (regexp-quote "\\begin{itemize}") (buffer-string)))
     (should (string-match-p (regexp-quote "\\end{itemize}") (buffer-string)))))
 
+(ert-deftest my/config-manual-latex-completion ()
+  (dolist (example '(("\\fr@@" "frac" "\\frac")
+                     ("\\begin{it@@}" "itemize" "\\begin{itemize}")
+                     ("\\(\\sq@@\\)" "sqrt" "\\(\\sqrt\\)")))
+    (pcase-let ((`(,text ,choice ,expected) example))
+      (my/config-with-latex text
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt table &optional predicate &rest _)
+                     (should (test-completion choice table predicate))
+                     choice)))
+          (execute-kbd-macro (kbd "C-M-i")))
+        (should (equal (buffer-string) expected)))))
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (should-not (eq completion-in-region-function #'consult-completion-in-region))))
+
+(ert-deftest my/config-spellcheck-keeps-editing-keys ()
+  (require 'flyspell)
+  (my/config-with-latex "\\fr@@"
+    ;; Keep Flyspell's real minor-mode map active; no spell-check process is
+    ;; needed to verify its precedence over the major and global maps.
+    (let ((flyspell-mode t))
+      (should (eq (key-binding (kbd "C-M-i")) #'completion-at-point))
+      (should (eq (key-binding (kbd "C-.")) #'embark-act))
+      (should (eq (key-binding (kbd "C-;")) #'iedit-mode-toggle-on-function))
+      (should (eq (key-binding (kbd "C-c $")) #'flyspell-correct-word-before-point))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt table &optional predicate &rest _)
+                   (should (test-completion "frac" table predicate))
+                   "frac")))
+        (execute-kbd-macro (kbd "C-M-i")))
+      (should (equal (buffer-string) "\\frac")))))
+
+(ert-deftest my/config-completion-preserves-active-snippet ()
+  (my/config-with-latex "\\(frac/@@\\)"
+    (execute-kbd-macro (kbd "TAB"))
+    (execute-kbd-macro "\\al")
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt table &optional predicate &rest _)
+                 (should (test-completion "alpha" table predicate))
+                 "alpha")))
+      (execute-kbd-macro (kbd "C-M-i")))
+    (should (yas-active-snippets))
+    (execute-kbd-macro (kbd "TAB"))
+    (execute-kbd-macro "v")
+    (should (equal (buffer-string) "\\(\\frac{\\alpha}{v}\\)"))
+    (execute-kbd-macro (kbd "TAB"))
+    (should-not (yas-active-snippets))))
+
+(ert-deftest my/config-manual-completion-cancel ()
+  (my/config-with-latex "\\fr@@"
+    (let ((before (buffer-string))
+          (origin (point)))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) (signal 'quit nil))))
+        (should (eq (condition-case nil
+                        (progn (call-interactively #'completion-at-point) 'completed)
+                      (quit 'cancelled))
+                    'cancelled)))
+      (should (equal (buffer-string) before))
+      (should (= (point) origin)))))
+
+(ert-deftest my/config-snippet-chooser-respects-context ()
+  (my/config-with-latex "\\(@@\\)"
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt table &optional predicate &rest _)
+                 (should (test-completion "Set builder" table predicate))
+                 (should-not (test-completion "Inline mathematics" table predicate))
+                 "Set builder")))
+      (execute-kbd-macro (kbd "C-c y")))
+    (should (equal (buffer-string) "\\(\\Set*{ \\given }\\)")))
+  (my/config-with-latex "@@"
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt table &optional predicate &rest _)
+                 (should (test-completion "Inline mathematics" table predicate))
+                 (should-not (test-completion "Set builder" table predicate))
+                 "Inline mathematics")))
+      (execute-kbd-macro (kbd "C-c y")))
+    (should (equal (buffer-string) "\\(\\)"))))
+
 (ert-deftest my/config-nested-snippet-fields ()
   (my/config-with-latex "\\(frac/@@\\)"
     (execute-kbd-macro (kbd "<tab>"))
     (execute-kbd-macro "abs/")
     (execute-kbd-macro (kbd "TAB"))
-    (should (equal (buffer-string) "\\(\\frac{\\abs*{x}}{b}\\)"))
+    (should (equal (buffer-string) "\\(\\frac{\\abs*{}}{}\\)"))
     (should (= (length (yas-active-snippets)) 2))
+    (execute-kbd-macro "u")
     (execute-kbd-macro (kbd "TAB"))
     (execute-kbd-macro (kbd "TAB"))
-    (should (eq (char-after) ?b))
+    (execute-kbd-macro "v")
+    (should (equal (buffer-string) "\\(\\frac{\\abs*{u}}{v}\\)"))
+    (execute-kbd-macro (kbd "TAB"))
+    (should-not (yas-active-snippets))
+    (execute-kbd-macro (kbd "TAB"))
+    (should (= (point) (point-max)))
     (should-not (eq (lookup-key (default-value 'yas-keymap) (kbd "TAB"))
                     #'my/latex-tab))))
+
+(ert-deftest my/config-empty-math-fields-and-typing ()
+  (dolist (example '(("abs/" "\\abs*{}" ("u") "\\abs*{u}")
+                     ("norm/" "\\norm{}" ("u") "\\norm{u}")
+                     ("frac/" "\\frac{}{}" ("u" "v") "\\frac{u}{v}")
+                     ("inn/" "\\innerp*{}{}" ("u" "v") "\\innerp*{u}{v}")
+                     ("set/" "\\Set*{ \\given }" ("u" "v") "\\Set*{u \\given v}")))
+    (pcase-let ((`(,key ,empty ,inputs ,filled) example))
+      (my/config-with-latex (concat "\\(" key "@@\\)")
+        (execute-kbd-macro (kbd "<tab>"))
+        (should (equal (buffer-string) (concat "\\(" empty "\\)")))
+        (dolist (input inputs)
+          (execute-kbd-macro input)
+          (execute-kbd-macro (kbd "TAB")))
+        (should (equal (buffer-string) (concat "\\(" filled "\\)")))
+        (should-not (yas-active-snippets))))))
+
+(ert-deftest my/config-empty-environment-fields-and-typing ()
+  (dolist (example '(("im/" 1) ("dm/" 1) ("eq/" 2)
+                     ("aln/" 4) ("tikzcd" 8)))
+    (pcase-let ((`(,key ,count) example))
+      (my/config-with-latex (concat key "@@")
+        (execute-kbd-macro (kbd "TAB"))
+        (let* ((snippet (car (yas-active-snippets)))
+               (fields (cl-remove-if
+                        (lambda (field) (zerop (yas--field-number field)))
+                        (yas--snippet-fields snippet))))
+          (should (= (length fields) count))
+          (dolist (field fields)
+            (should (= (yas--field-start field) (yas--field-end field)))))
+        (dotimes (index count)
+          (execute-kbd-macro (format "u%d" (1+ index)))
+          (execute-kbd-macro (kbd "TAB")))
+        (should-not (yas-active-snippets))
+        (dotimes (index count)
+          (should (string-match-p (format "u%d" (1+ index)) (buffer-string))))))))
+
+(ert-deftest my/config-empty-fields-backward-navigation ()
+  (my/config-with-latex "\\(frac/@@\\)"
+    (execute-kbd-macro (kbd "TAB"))
+    (execute-kbd-macro "u")
+    (execute-kbd-macro (kbd "TAB"))
+    (execute-kbd-macro (kbd "<backtab>"))
+    (should (looking-at (regexp-quote "u}{}")))
+    (execute-kbd-macro (kbd "<tab>"))
+    (execute-kbd-macro "v")
+    (should (equal (buffer-string) "\\(\\frac{u}{v}\\)"))))
+
+(ert-deftest my/config-environment-mirror-and-empty-body ()
+  (my/config-with-latex "env/@@"
+    (execute-kbd-macro (kbd "TAB"))
+    (execute-kbd-macro "equation*")
+    (execute-kbd-macro (kbd "TAB"))
+    (should (looking-at "[ \t\n]*\\\\end{equation\\*}"))
+    (execute-kbd-macro "u=v")
+    (execute-kbd-macro (kbd "TAB"))
+    (should-not (yas-active-snippets))
+    (should (string-match-p (regexp-quote "\\begin{equation*}") (buffer-string)))
+    (should (string-match-p (regexp-quote "\\end{equation*}") (buffer-string)))
+    (should (string-match-p "u=v" (buffer-string)))))
+
+(ert-deftest my/config-snippet-contexts ()
+  (let ((math-keys '("abs/" "frac/" "inn/" "norm/" "set/"))
+        (text-keys '("pre/" "au/" "cfont/" "toolsen/" "toolszh/"
+                     "aln/" "dm/" "env/" "eq/" "fig/" "im/" "item/"
+                     "proof/" "thm/" "tikzcd" "bib/" "cite/" "printbib/")))
+    (dolist (key (append math-keys text-keys))
+      (my/config-with-latex (if (member key math-keys)
+                               (concat key "@@")
+                             (concat "\\(" key "@@\\)"))
+        (let ((before (buffer-string)))
+          (should-not (yas-expand))
+          (should (equal before (buffer-string))))))))
 
 (ert-deftest my/config-nested-math-and-repeated-tab ()
   (dolist (text '("$a@@ + \\text{if $x>0$} + y$"
