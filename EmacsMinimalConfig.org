@@ -1028,7 +1028,7 @@ LaTeX 宏、环境和交叉引用使用 Vertico 原生网格，每栏九行。
 文件与符号使用带编号的反向列表；普通命令和其他候选使用反向列表。
 位置补全和片段选择也使用带编号的反向列表，给标签上下文和文献标题留出宽度。
 目录提纲使用独立缓冲区。
-=Tab= 填入选中项，=RET= 确认，=C-j= 提交自己输入的内容。
+=Tab= 填入选中项，=RET= 或 =C-j= 确认选中的候选，=M-RET= 提交自己输入的内容。
 文件选择中 =RET= 进入选中的目录，=M-DEL= 删除一层路径。
 候选中 =M-G= 切换原生网格，=M-V= 切换竖排；=C-M-n/p= 切换候选分组。
 =Esc= 或 =C-g= 取消当前提示；这些按键只在补全提示中生效。
@@ -1206,6 +1206,10 @@ LaTeX 宏、环境和交叉引用使用 Vertico 原生网格，每栏九行。
 =M-s r= 使用 ripgrep 搜索当前项目；不在项目中时搜索当前目录，=C-u M-s r=
 可指定目录。搜索遵循 ripgrep 的忽略规则；候选预览沿用 0.4 秒延迟。
 有历史记录的输入提示中按 =M-r=，可用现有匹配方式筛选该提示的历史输入。
+=M-y= 通过 Consult 筛选并预览剪切/复制历史；紧接粘贴后使用时，仍循环替换刚粘贴的内容。
+=M-s L= 搜索当前项目中已打开的缓冲区，=C-u M-s L= 扩大到所有缓冲区。
+=M-g I= 查找当前项目中同一主模式缓冲区的结构条目；LaTeX 中可跨已打开章节导航。
+=C-u M-g I= 不限制项目，但仍只查看同一主模式。磁盘上尚未打开的文件用 =M-s r= 搜索。
 
 #+begin_src emacs-lisp
 (use-package embark-consult
@@ -1234,14 +1238,17 @@ LaTeX 宏、环境和交叉引用使用 Vertico 原生网格，每栏九行。
          ("M-s g" . consult-grep)
          ("M-s r" . consult-ripgrep)
          ("M-s l" . consult-line)
-        ("C-x b" . consult-buffer)
-        ("C-c b" . consult-buffer)
+         ("M-s L" . consult-line-multi)
+         ("M-y" . consult-yank-pop)
+         ("C-x b" . consult-buffer)
+         ("C-c b" . consult-buffer)
          ("M-g e" . consult-compile-error)
          ("M-g g" . consult-goto-line)
          ("M-g M-g" . consult-goto-line)
          ("M-g o" . consult-outline)
          ("M-g m" . consult-mark)
          ("M-g i" . consult-imenu)
+         ("M-g I" . consult-imenu-multi)
          :map minibuffer-local-map
          ("M-r" . consult-history))
   :config
@@ -1332,7 +1339,19 @@ OTHER-FILES participate in name conflicts without becoming candidates."
 
 *** Embark
 
-Embark integrates with Consult and Vertico to provide context-sensitive actions and quick access to commands based on the current selection, further improving user efficiency and workflow within Emacs. Together, they create a cohesive and powerful environment for managing completions and interactions.
+=C-.= 打开当前候选的操作菜单，=C-,= 执行默认操作。
+在补全提示中按 =C-c C-e=，将当前筛选后的候选导出到专用结果缓冲区。
+
+搜索结果的编辑流程：
+
+1. 用 =M-s r= 搜索项目，输入关键词并等待结果，再按 =C-c C-e= 导出为 Grep 缓冲区。
+2. 按 =e= 进入 Emacs 31 自带的 Grep 编辑模式，修改匹配行中的正文；文件名和行号不可编辑。
+3. 修改立即同步到对应源文件缓冲区；=C-c C-c= 结束结果编辑，不会自动保存源文件。
+4. 用 =C-x s= 逐项选择要保存的文件，或回到相应文件按 =C-x C-s= 保存。
+
+=M-s l= 或 =M-s L= 的结果导出为 Occur 缓冲区；按 =e= 编辑，=C-c C-c= 结束，
+同样需要保存对应源文件。导出只是整理当前结果，编辑模式需手动开启。
+此入口只绑定在迷你缓冲区中；LaTeX 编辑区的 =C-c C-e= 仍插入环境。
 
 #+begin_src emacs-lisp
 (use-package embark
@@ -1345,7 +1364,9 @@ Embark integrates with Consult and Vertico to provide context-sensitive actions 
              embark-prefix-help-command)
   :bind (("C-." . embark-act)
          ("C-," . embark-dwim)
-         ("C-h b" . embark-bindings))
+         ("C-h b" . embark-bindings)
+         :map minibuffer-local-map
+         ("C-c C-e" . embark-export))
   :init
   (setq prefix-help-command #'embark-prefix-help-command)
   :config
