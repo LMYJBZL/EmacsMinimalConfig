@@ -3919,7 +3919,7 @@ Org files elsewhere always require confirmation."
 *** Frames
 
 frame 的 87 列宽度、全高显示、水平居中、边距和工具栏默认值统一在 early-init / Frame Defaults 设置。
-Visual Line 只在续行的左侧边栏显示弯箭头，右侧边栏保留给其他提示。
+Visual Line 只在续行的左侧边栏显示蓝灰色弯箭头，右侧边栏保留给其他提示。
 访达双击文件由 Emacs 原生处理：文件已在可见 frame 中显示时复用该窗口，
 否则优先使用可见的 =*scratch*= 窗口；没有 scratch 窗口时再新建 frame。
 因此通过访达启动并打开文件时，只显示文件，不额外留下 scratch 窗口。
@@ -3932,7 +3932,16 @@ Emacs 内的 =C-x C-f= 和 =C-x b= 使用当前 frame，=C-x 5 0= 关闭当前 f
 ;; Do not create frames for ordinary Emacs buffer displays.
 (setq pop-up-frames nil)
 
-(setopt visual-line-fringe-indicators '(left-curly-arrow nil))
+(defface my/visual-line-arrow
+  '((t :foreground "#60758A"))
+  "Color of the left continuation arrow in Visual Line mode."
+  :group 'fringe)
+
+;; Copy Emacs 31's left-curly-arrow so other uses keep their theme color.
+(define-fringe-bitmap 'my/visual-line-arrow
+  [#x3c #x7c #xc0 #xe4 #xfc #x7c #x3c #x7c])
+(set-fringe-bitmap-face 'my/visual-line-arrow 'my/visual-line-arrow)
+(setopt visual-line-fringe-indicators '(my/visual-line-arrow nil))
 
 (when (fboundp 'global-visual-wrap-prefix-mode)
   (global-visual-wrap-prefix-mode 1))
@@ -6606,7 +6615,9 @@ $0
       (visual-line-mode -1)
       (visual-line-mode 1)
       (should word-wrap)
-      (should (equal (alist-get 'continuation fringe-indicator-alist) '(left-curly-arrow nil)))
+      (should (equal (alist-get 'continuation fringe-indicator-alist) '(my/visual-line-arrow nil)))
+      (should (fringe-bitmap-p 'my/visual-line-arrow))
+      (should (equal (face-foreground 'my/visual-line-arrow) "#60758A"))
       (should-not truncate-lines)
       (should-not (cdr (window-margins)))
       (should (= (window-max-chars-per-line) available))
