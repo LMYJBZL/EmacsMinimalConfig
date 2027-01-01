@@ -12,7 +12,7 @@
 
 - =C-c C-a= 使用 AUCTeX 的编译和预览流程，默认调用 LaTeXMk。CTeX 文档默认使用 XeLaTeX，其他文档默认使用 LuaLaTeX。
 - LaTeXMk 保留 =-gt=，每次调用至少运行一轮主引擎。若 AUCTeX 判断输出已是最新，可能直接预览。
-- =C-c C-c= 可手动选择编译命令。正文输入时按 80 列自动换行，=M-q= 将正文整理为每句一行，保留原段落。
+- =C-c C-c= 可手动选择编译命令。TeX 按 80 列视觉折行，=M-q= 将 LaTeX 正文整理为每句一行，保留原段落。
 - =C-c C-v=：通过 Skim 预览工作 PDF，并使用 SyncTeX 双向定位。
 
 共享模板、图片和参考文献按下方的 TeX 资源路径加载。
@@ -354,8 +354,8 @@ Snippets、AUCTeX 和 RefTeX 共用标签规则。=my/latex-label-style= 默认�
 
 ,** 整理正文与检查
 
-正文超过 80 列时，按空格或回车会在合适的位置插入源码换行，避开公式内部。
-可用 =M-x auto-fill-mode= 在当前文件切换自动换行。=M-q= 将当前正文段落或选区整理为每句一行，长句可超过 80 列。
+TeX 默认开启 =visual-line-mode=，关闭 =auto-fill-mode=。正文按 80 列视觉折行，窗口较窄时按可用宽度折行。
+输入空格或保存都不会因行长插入换行。=RET= 在光标处换行。=M-q= 将当前正文段落或选区整理为每句一行，段落间保留空行。
 展示公式、逐字环境、结构命令、含注释的行及被排除的注释环境会跳过。行内公式、括号和引用内部的标点不触发断句。若后文一直未整理，先找未闭合的公式或环境。
 全文可用 =C-x h M-q= ，原生段落整理用 =C-c C-q C-p= 。只选中简单公式或表格的内容行，按 =C-c A= 对齐首个 =&= 。
 
@@ -553,14 +553,15 @@ Snippets 由本 Org 生成；=custom.el= 和 =abbrev_defs= 由 Emacs 保存，�
 
 ** Frame Defaults
 
-窗口外观参数只在这里定义。=early-init= 在首个图形 frame 创建前执行，
-因此首个窗口和以后新建的窗口使用相同默认值；其他字体与默认 fontset 在 init 中统一设置。
+启动窗口和新建的图形窗口默认宽 87 列、全高，靠所在屏幕的可用区域右侧打开。
+TeX 行号预留 4 位，连同两侧间隔可容纳在 7 列内，正文可显示 80 列。窗口创建后仍可手动移动和调整大小。
+窗口外观参数只在 =early-init= 定义，其他字体与默认 fontset 在 init 中统一设置。
 菜单栏开关在 init 中设置，避免被 macOS 图形界面初始化覆盖。
 
 #+begin_src emacs-lisp
 (defconst my/frame-parameters
   '((fullscreen . fullheight)
-    (width . 123)
+    (width . 87)
     (font . "Aporetic Sans Mono-13")
     (tool-bar-lines . 0)
     (vertical-scroll-bars . nil)
@@ -575,6 +576,16 @@ Snippets 由本 Org 生成；=custom.el= 和 =abbrev_defs= 由 Emacs 保存，�
 
 (setq frame-resize-pixelwise t
       frame-inhibit-implied-resize t)
+
+(defun my/frame-align-right (frame)
+  "Place a new top-level graphical FRAME at its work area's right edge."
+  (when (and (display-graphic-p frame)
+             (not (frame-parent frame))
+             (not (eq (frame-parameter frame 'minibuffer) 'only)))
+    (modify-frame-parameters frame '((user-position . t) (left . 1.0) (top . 0.0)))))
+
+;; In early-init this hook also runs for the initial graphical frame.
+(add-hook 'after-make-frame-functions #'my/frame-align-right)
 
 ;; Finder opens reuse a visible file or scratch window before creating a frame.
 (setq ns-pop-up-frames 'fresh
@@ -2438,8 +2449,8 @@ Text arguments inside math remain part of delimiter navigation."
 
 **** 正文断句和手动格式化
 
-LaTeX 输入时使用 Emacs 的自动换行，沿用默认的 80 列宽度，避免在数学公式内部断行。
-窄窗口保留视觉折行。保存和编译时不自动重排正文。
+TeX 关闭 Auto Fill，开启 Visual Line。每个窗口单独调整右边距，行号不占正文的 80 列。
+窄窗口按可用宽度折行。输入、保存和编译时均不按列宽重排源码。
 =M-q= 整理光标所在的正文段落，有选区时只处理选区。它合并句内的旧折行，
 每句之间只用一个源码换行，保留原有段落和空行，不插入 LaTeX 强制换行。
 中英文断句采用标点和常用缩写规则，不能消除所有歧义。行内公式、括号和引用中
@@ -2456,11 +2467,68 @@ LaTeX 输入时使用 Emacs 的自动换行，沿用默认的 80 列宽度，避
 只调用 Emacs 内置的 =align-regexp=，不自动重排复杂公式。缩进仍用 AUCTeX 的 =TAB= 或 =C-M-\=。
 
 #+begin_src emacs-lisp
+(defconst my/tex-min-margins (cons nil 0)
+  "Allow a TeX window to split even when it has a wide right margin.")
+
+(defun my/tex-wrap-window (window)
+  "Fit WINDOW to the TeX buffer's fill column without touching its text."
+  (with-selected-window window
+    ;; A split can inherit a margin wider than the entire new window.
+    (when (zerop (window-body-width window))
+      (set-window-margins window (car (window-margins window)) nil))
+    ;; Margins use frame cells, while the text font can be scaled separately.
+    (let* ((margins (window-margins window))
+           (old (or (cdr margins) 0))
+           (cell (frame-char-width))
+           ;; The configured number field has one padding cell on each side.
+           (numbers (cond ((not display-line-numbers) 0)
+                          ((integerp display-line-numbers-width)
+                           (* (+ 2 display-line-numbers-width) (window-font-width window 'line-number)))
+                          (t (line-number-display-width t))))
+           (fringe (and (display-graphic-p) overflow-newline-into-fringe
+                        (cl-every #'cl-plusp (take 2 (window-fringes window)))))
+           (pixels (- (window-body-width window t) numbers
+                      (* (window-font-width window) (if fringe fill-column (1+ fill-column)))))
+           (right (if visual-line-mode (max 0 (+ old (floor pixels cell))) 0)))
+      (unless (= right old)
+        (set-window-margins window (car margins) right))
+      (cond ((and (> right 0) (not (window-parameter window 'min-margins)))
+             (set-window-parameter window 'min-margins my/tex-min-margins))
+            ((and (zerop right) (eq (window-parameter window 'min-margins) my/tex-min-margins))
+             (set-window-parameter window 'min-margins nil))))))
+
+(defun my/tex-wrap-refresh ()
+  "Refresh all windows showing this TeX buffer."
+  (mapc #'my/tex-wrap-window (get-buffer-window-list nil nil t)))
+
+(defun my/tex-wrap-leave (window)
+  "Release the split allowance when WINDOW switches away from TeX."
+  (when (and (not (eq (window-buffer window) (current-buffer)))
+             (eq (window-parameter window 'min-margins) my/tex-min-margins))
+    (set-window-parameter window 'min-margins nil)))
+
+(defun my/tex-visual-lines ()
+  "Use visual wrapping only, up to 80 columns, in TeX buffers."
+  (setq-local fill-column 80)
+  ;; JetBrains Mono digits are wider than the body font on new frames.
+  ;; Four digits cover the 8000-line limit for automatic line numbers.
+  (setq-local display-line-numbers-width 4)
+  (auto-fill-mode -1)
+  (add-hook 'window-size-change-functions #'my/tex-wrap-window nil t)
+  (add-hook 'window-buffer-change-functions #'my/tex-wrap-leave nil t)
+  (dolist (hook '(visual-line-mode-hook display-line-numbers-mode-hook text-scale-mode-hook))
+    (add-hook hook #'my/tex-wrap-refresh nil t))
+  (add-hook 'change-major-mode-hook (lambda () (visual-line-mode -1)) nil t)
+  (visual-line-mode 1))
+
+(add-hook 'TeX-mode-hook #'my/tex-visual-lines)
+(add-hook 'tex-mode-hook #'my/tex-visual-lines)
+
 (defconst my/latex-prose-boundary
   (rx (or "\\\\" "&" "\\[" "\\]" "$$"
           (seq "\\" (or "begin" "end" "par" "newline" "linebreak" "verb"
                         "lstinline" "mintinline" "input" "include" "pause"
-                        "frametitle" "framesubtitle" "multicolumn" "hline"
+                        "frametitle" "framesubtitle" "PaperSubsection" "multicolumn" "hline"
                         "def" "newcommand" "renewcommand" "providecommand"
                         "newenvironment" "documentclass" "usepackage")
                symbol-end)))
@@ -2993,9 +3061,7 @@ A capital after a mathematical heading is a lettered result, not an initial."
     (setq-local TeX-electric-math (cons "\\(" "\\)"))
     (setq-local TeX-command-default "LaTeXMk")
     (LaTeX-math-mode 1)
-    (visual-line-mode 1)
     (add-hook 'fill-nobreak-predicate #'my/latex-math-p nil t)
-    (auto-fill-mode 1)
     ;; The bundled backend launches local ChkTeX; remote projects may have
     ;; different include files and settings and need their own checker setup.
     (when (and (not (file-remote-p default-directory))
@@ -3899,7 +3965,7 @@ Org files elsewhere always require confirmation."
 
 *** Frames
 
-frame 的宽度、全高显示、边距和工具栏默认值统一在 early-init / Frame Defaults 设置。
+frame 的 87 列宽度、全高显示、靠右位置、边距和工具栏默认值统一在 early-init / Frame Defaults 设置。
 访达双击文件由 Emacs 原生处理：文件已在可见 frame 中显示时复用该窗口，
 否则优先使用可见的 =*scratch*= 窗口；没有 scratch 窗口时再新建 frame。
 因此通过访达启动并打开文件时，只显示文件，不额外留下 scratch 窗口。
@@ -6157,7 +6223,7 @@ $0
 升级扩展包或修改补全时，先在独立目录生成并加载配置，再执行下方代码块。
 此块仅定义测试，不生成运行文件，也不在启动时执行。
 随后用 =M-x ert= 选择 =^my/config-=。测试使用临时缓冲区和文件。
-检查覆盖文件筛选、LaTeX 断句和格式化、分隔符、片段、引擎优先级、LaTeXMk 命令展开、PDF 副本更新、行号上限、缩窄状态、
+检查覆盖文件筛选、TeX 视觉折行、LaTeX 断句和格式化、分隔符、片段、引擎优先级、LaTeXMk 命令展开、PDF 副本更新、行号上限、缩窄状态、
 最近文件的同名标签、局部扫描、诊断频率、待执行检查和 Vertico 按需加载。
 编译相关测试使用临时目录和模拟输出，不运行 TeX 引擎。
 
@@ -6540,8 +6606,10 @@ $0
 (ert-deftest my/config-latex-prose-bindings ()
   (my/config-with-latex "One.@@ Two.\n"
     (should visual-line-mode)
-    (should auto-fill-function)
+    (should word-wrap)
+    (should-not auto-fill-function)
     (should (= fill-column 80))
+    (should (= display-line-numbers-width 4))
     (should (= LaTeX-indent-level 2))
     (should (zerop LaTeX-item-indent))
     (should (eq (key-binding (kbd "M-q")) #'my/latex-sentences))
@@ -6559,21 +6627,46 @@ $0
     (run-hooks 'before-save-hook)
     (should (equal (buffer-string) "One. Two.\n"))))
 
-(ert-deftest my/config-latex-auto-fill ()
+(ert-deftest my/config-latex-no-hard-wrap ()
   (let ((line (mapconcat #'identity (make-list 16 "word") " ")))
     (my/config-with-latex (concat line " next.@@")
       (call-interactively (key-binding (kbd "RET")))
-      (should (equal (buffer-string) (concat line "\nnext.\n")))
+      (should (equal (buffer-string) (concat line " next.\n")))
       (goto-char (point-min))
       (my/latex-sentences)
       (should (equal (buffer-string) (concat line " next.\n"))))
     (my/config-with-latex (concat line " next@@")
       (let ((last-command-event ?\s))
         (call-interactively (key-binding (kbd "SPC"))))
-      (should (equal (buffer-string) (concat line "\nnext "))))
+      (should (equal (buffer-string) (concat line " next ")))
+      (insert "word.")
+      (run-hooks 'before-save-hook)
+      (should (equal (buffer-string) (concat line " next word."))))
     (my/config-with-latex (concat (substring line 0 74) " \\(x + y = z\\)@@")
       (call-interactively (key-binding (kbd "RET")))
-      (should (equal (buffer-string) (concat (substring line 0 74) "\n\\(x + y = z\\)\n"))))))
+      (should (equal (buffer-string) (concat (substring line 0 74) " \\(x + y = z\\)\n"))))))
+
+(ert-deftest my/config-tex-visual-width ()
+  (my/config-with-latex "@@"
+    (let* ((window (selected-window))
+           (available (+ (window-max-chars-per-line) (or (cdr (window-margins)) 0)))
+           (fill-column (min 80 (- available 10))))
+      (should (memq #'my/tex-wrap-window window-size-change-functions))
+      (my/tex-wrap-window window)
+      (should (= (window-max-chars-per-line) fill-column))
+      (display-line-numbers-mode -1)
+      (should (= (window-max-chars-per-line) fill-column))
+      (visual-line-mode -1)
+      (should-not (cdr (window-margins)))
+      (visual-line-mode 1)
+      (should (= (window-max-chars-per-line) fill-column))
+      (let ((fill-column (+ available 50)))
+        (my/tex-wrap-window window)
+        (should-not (cdr (window-margins))))
+      (my/tex-wrap-window window)
+      (fundamental-mode)
+      (should-not (cdr (window-margins)))
+      (should-not (eq (window-parameter window 'min-margins) my/tex-min-margins)))))
 
 (ert-deftest my/config-latex-local-scan ()
   (let ((prefix (apply #'concat (make-list 250 "Earlier. Unchanged.\n\n")))
@@ -6690,7 +6783,8 @@ $0
                          "\\begin{verbatim}\nOne. Two.\n\\end{verbatim}\n"
                          "One. Two. % comment\n\\verb|One. Two.|\n"
                          "\\newcommand{\\foo}{\nFirst. Second.\n}\n"
-                         "Keep. Break. \\\\\n")))
+                         "Keep. Break. \\\\\n"
+                         "\\PaperSubsection{Title}\\label{ss:title}\n")))
     (my/config-with-latex (concat "@@" special "First. Second.\n")
       (let ((transient-mark-mode t))
         (push-mark (point-max) t t)
