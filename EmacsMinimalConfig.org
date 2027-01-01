@@ -567,7 +567,7 @@ Snippets 由本 Org 生成；=custom.el= 和 =abbrev_defs= 由 Emacs 保存，�
     (vertical-scroll-bars . nil)
     (horizontal-scroll-bars . nil)
     (left-fringe . 11)
-    (right-fringe . 11)
+    (right-fringe . 5)
     (internal-border-width . 3))
   "Shared defaults for the initial frame and later frames.")
 
