@@ -355,6 +355,7 @@ Snippets、AUCTeX 和 RefTeX 共用标签规则。=my/latex-label-style= 默认�
 ,** 整理正文与检查
 
 TeX 默认开启 =visual-line-mode=，关闭 =auto-fill-mode=。正文按当前窗口的可用宽度折行，调整窗口大小或分栏时随之变化。
+当前行高亮只覆盖光标所在的屏幕行，不会连带高亮同一句的其他折行。
 输入空格或保存都不会因行长插入换行。=RET= 在光标处换行。=M-q= 将当前正文段落或选区整理为每句一行，段落间保留空行。
 展示公式、逐字环境、结构命令、含注释的行及被排除的注释环境会跳过。行内公式、括号和引用内部的标点不触发断句。若后文一直未整理，先找未闭合的公式或环境。
 全文可用 =C-x h M-q= ，原生段落整理用 =C-c C-q C-p= 。只选中简单公式或表格的内容行，按 =C-c A= 对齐首个 =&= 。
@@ -2467,10 +2468,20 @@ TeX 关闭 Auto Fill，开启 Visual Line。各窗口按实际可用宽度折行
 只调用 Emacs 内置的 =align-regexp=，不自动重排复杂公式。缩进仍用 AUCTeX 的 =TAB= 或 =C-M-\=。
 
 #+begin_src emacs-lisp
+(defun my/tex-hl-line-range ()
+  "Return the bounds of the screen line at point for Hl-Line."
+  (save-excursion
+    (vertical-motion 0)
+    (let ((start (point)))
+      ;; The next screen line starts just past the last highlighted character.
+      (vertical-motion 1)
+      (cons start (point)))))
+
 (defun my/tex-visual-lines ()
   "Wrap TeX visually at each window's edge without inserting newlines."
   ;; Four digits cover the 8000-line limit for automatic line numbers.
   (setq-local display-line-numbers-width 4)
+  (setq-local hl-line-range-function #'my/tex-hl-line-range)
   (auto-fill-mode -1)
   (visual-line-mode 1))
 
@@ -4043,6 +4054,31 @@ Emacs 内的 =C-x C-f= 和 =C-x b= 使用当前 frame，=C-x 5 0= 关闭当前 f
 (add-hook 'after-init-hook #'context-menu-mode)
 #+end_src
 
+*** Theme
+
+先加载主题，再设置字体，避免主题覆盖行号和状态栏的字体。
+保留金黄色光标。当前浅色主题使用浅灰蓝色高亮当前行，匹配的括号使用深蓝字和浅青色背景。
+
+#+begin_src emacs-lisp
+(let ((custom-theme-load-path '(t))
+      (inhibit-redisplay t))
+  ;; Load the Modus library and theme bundled with Emacs 31, even when an
+  ;; older ELPA installation is still present on `custom-theme-load-path'.
+  (require-theme 'modus-themes)
+  (setq modus-themes-italic-constructs t
+        modus-themes-bold-constructs t
+        modus-themes-common-palette-overrides
+        '((cursor "#dfb350")
+          (bg-paren-match unspecified)
+          (fg-paren-match red-intense))
+        modus-operandi-deuteranopia-palette-overrides
+        '((bg-hl-line "#F0F5F8")
+          (bg-paren-match "#BDE7EA")
+          (fg-paren-match "#173E5A")))
+  (mapc #'disable-theme custom-enabled-themes)
+  (load-theme 'modus-operandi-deuteranopia t))
+#+end_src
+
 *** Font
 
 英文字体与 face 默认值统一设置，现有 frame 和新建 frame 自动继承。
@@ -4063,26 +4099,6 @@ Emacs 内的 =C-x C-f= 和 =C-x b= 使用当前 frame，=C-x 5 0= 关闭当前 f
 
 (dolist (charset '(han kana symbol cjk-misc bopomofo))
   (set-fontset-font t charset (font-spec :family "等距更纱黑体 SC")))
-#+end_src
-
-*** Theme
-
-光标颜色由主题配色统一设置为原来的金黄色，避免主题加载覆盖 frame 默认颜色。
-
-#+begin_src emacs-lisp
-(let ((custom-theme-load-path '(t))
-      (inhibit-redisplay t))
-  ;; Load the Modus library and theme bundled with Emacs 31, even when an
-  ;; older ELPA installation is still present on `custom-theme-load-path'.
-  (require-theme 'modus-themes)
-  (setq modus-themes-italic-constructs t
-        modus-themes-bold-constructs t
-        modus-themes-common-palette-overrides
-        '((cursor "#dfb350")
-          (bg-paren-match unspecified)
-          (fg-paren-match red-intense)))
-  (mapc #'disable-theme custom-enabled-themes)
-  (load-theme 'modus-operandi-deuteranopia t))
 #+end_src
 
 *** Menu
@@ -6626,6 +6642,31 @@ $0
       (display-line-numbers-mode -1)
       (should-not (cdr (window-margins)))
       (should (> (window-max-chars-per-line) available)))))
+
+(ert-deftest my/config-tex-visual-highlight ()
+  (require 'hl-line)
+  (my/config-with-latex (concat "@@" (apply #'concat (make-list (window-width) "word "))
+                                "\n\nLast line")
+    (should (local-variable-p 'hl-line-range-function))
+    (should (eq hl-line-range-function #'my/tex-hl-line-range))
+    (let ((overlay (hl-line-make-overlay))
+          (original (buffer-string)))
+      (hl-line-move overlay)
+      (should (= (overlay-start overlay) (point-min)))
+      (let ((wrap (overlay-end overlay)))
+        (should (< (point-min) wrap (line-end-position)))
+        (goto-char (1- wrap))
+        (hl-line-move overlay)
+        (should (= (overlay-end overlay) wrap))
+        (goto-char wrap)
+        (hl-line-move overlay)
+        (should (= (overlay-start overlay) wrap (point)))
+        (should (< wrap (overlay-end overlay) (line-end-position))))
+      (forward-line 1)
+      (should (equal (funcall hl-line-range-function) (cons (point) (1+ (point)))))
+      (forward-line 1)
+      (should (equal (funcall hl-line-range-function) (cons (point) (point-max))))
+      (should (equal (buffer-string) original)))))
 
 (ert-deftest my/config-latex-local-scan ()
   (let ((prefix (apply #'concat (make-list 250 "Earlier. Unchanged.\n\n")))
