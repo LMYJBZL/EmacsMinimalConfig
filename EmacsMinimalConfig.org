@@ -320,6 +320,8 @@ Org 会自动处理标题及示例代码块的行首转义。保存后用 =C-u C
 
 - =C-;= 在当前函数中同时编辑同名项，=C-M-;= 扩至整个缓冲区。=C-x SPC= 选择矩形，=M-y= 查粘贴历史。=s-z= 撤销，=C-M-z= 重做。
 - Finder 打开文件时优先复用已显示该文件的窗口或可用的 scratch 窗口。=C-x 5 0= 关闭当前 frame，=C-c <left>= 和 =C-c <right>= 回退和恢复窗口布局。
+- 用 Consult 确认跳转、从目录或错误列表跳到正文时，目标视觉行短暂显示浅青色。普通移动、输入和筛选预览不触发。
+- TeX 错误列表和 Flymake 诊断在下方占 10 行，Occur 占 12 行，帮助文档占 15 行。它们复用同一个下窗，空间不足时高度随窗口调整。
 - =C-x g= 打开 Magit。模式行的 =**= 表示尚未保存，=Git:main= 表示相对提交有变化，干净状态显示 =Git-main= 。分支名随仓库变化。
 - 在 Org 中用 =C-c l= 记录链接，=C-c c= 捕获笔记，=C-c a= 打开议程。按键有疑问时在当前模式中用 =C-h k= 后接该键。
 
@@ -351,6 +353,8 @@ Org 会自动处理标题及示例代码块的行首转义。保存后用 =C-u C
 Snippets、AUCTeX 和 RefTeX 共用标签规则。=my/latex-label-style= 默认为 =auto= ，打开文件时统计当前缓冲区已有的定理类标签。
 长式占多数时沿用 =thm:= 、 =lem:= 、 =prop:= 、 =cor:= ，其余使用 =t:= 、 =l:= 、 =p:= 、 =c:= 。公式沿用 =eq:= 。已有标签保持原样。
 多文件论文如需统一使用长式，可在项目的 =.dir-locals.el= 中为 =LaTeX-mode= 设置 ~((LaTeX-mode . ((my/latex-label-style . long))))~ 。
+
+用 ~C-c =~ 打开 RefTeX 目录，目录在上、正文在下。按 =q= 退出目录。
 
 ,** 整理正文与检查
 
@@ -3295,8 +3299,9 @@ visibility, and files outside Notes are left alone."
         reftex-auto-update-selection-buffers t
         reftex-insert-label-flags '(t t)
         reftex-level-indent 0
-        reftex-toc-split-windows-horizontally t
-        reftex-toc-split-windows-fraction .2)
+        ;; RefTeX rounds down.  At 50 rows, 49 are available above the minibuffer.
+        reftex-toc-split-windows-horizontally nil
+        reftex-toc-split-windows-fraction .21)
   (setq reftex-default-bibliography
         (list (expand-file-name "article.bib" my/tex-bib-dir)))
   (setq LaTeX-reftex-cite-format-auto-activate nil)
@@ -3999,8 +4004,31 @@ Emacs 内的 =C-x C-f= 和 =C-x b= 使用当前 frame，=C-x 5 0= 关闭当前 f
 
 *** Window
 
+RefTeX 目录在上方，其余常用辅助窗口在下方，保留正文的可用宽度。
+单独显示 AUCTeX 错误详情，让它和错误列表可以同时查看。
+
 #+begin_src emacs-lisp
-;; 使用原生窗口分配；Winner 用于撤销和恢复窗口布局。
+(defun my/display-bottom-window (buffer alist)
+  "Display BUFFER below the text, resizing the shared window on reuse."
+  (when-let* ((window (display-buffer-in-side-window buffer alist)))
+    ;; Emacs normally applies window-height only to a new window.
+    (let ((delta (- (alist-get 'window-height alist) (window-total-height window))))
+      (unless (zerop delta)
+        (window-resize-no-error window delta)))
+    window))
+
+(dolist (rule '(((derived-mode TeX-error-overview-mode flymake-diagnostics-buffer-mode
+                               flymake-project-diagnostics-mode)
+                 (my/display-bottom-window) (side . bottom) (window-height . 10))
+                ((derived-mode . occur-mode)
+                 (my/display-bottom-window) (side . bottom) (window-height . 12))
+                ((derived-mode help-mode helpful-mode)
+                 (my/display-bottom-window) (side . bottom) (window-height . 15))
+                ("\\`\\*TeX Help\\*\\'"
+                 (display-buffer-reuse-window display-buffer-at-bottom)
+                 (window-height . 15))))
+  (add-to-list 'display-buffer-alist rule))
+
 (add-hook 'after-init-hook #'winner-mode)
 
 ;; 窗口分割线。
@@ -4058,7 +4086,7 @@ Emacs 内的 =C-x C-f= 和 =C-x b= 使用当前 frame，=C-x 5 0= 关闭当前 f
 
 先加载主题，再设置字体，避免主题覆盖行号和状态栏的字体。
 使用 Emacs 内置的 =modus-operandi-tritanopia= 主题，光标为深金色，TeX 公式为深青色。
-当前行以浅灰蓝色高亮，匹配的括号使用深蓝字和浅青色背景。
+当前行以浅灰蓝色高亮，匹配的括号使用深蓝字和浅青色背景。注释和活动状态栏使用蓝灰色。
 
 #+begin_src emacs-lisp
 (let ((custom-theme-load-path '(t))
@@ -4074,6 +4102,9 @@ Emacs 内的 =C-x C-f= 和 =C-x b= 使用当前 frame，=C-x 5 0= 关闭当前 f
           (fg-paren-match red-intense))
         modus-operandi-tritanopia-palette-overrides
         '((cursor "#B07819")
+          (comment "#526879")
+          (bg-mode-line-active "#DCE6ED")
+          (border-mode-line-active "#8195A3")
           (bg-hl-line "#F0F5F8")
           (bg-paren-match "#BDE7EA")
           (fg-paren-match "#173E5A")))
@@ -4160,6 +4191,45 @@ Git 提示使用正体；主题对正文强调和注释的斜体设置保留。
   ;; make sure to highlight the current line only in the active window.
   (setq hl-line-sticky-flag nil)
   (setq global-hl-line-sticky-flag nil))
+#+end_src
+
+*** 跳转提示
+
+Emacs 31 的 Pulse 按视觉行计算起止位置。只在确认跳转后提示，保留 Consult 的原有定位行为。
+
+#+begin_src emacs-lisp
+(defface my/jump-highlight
+  '((t :background "#CFE5ED" :extend t))
+  "Brief highlight of the destination screen line.")
+
+(defun my/pulse-jump-line ()
+  "Pulse the destination in just the selected window, never during preview."
+  (when (and (not (active-minibuffer-window))
+             (eq (current-buffer) (window-buffer))
+             (require 'pulse)
+             (pulse-available-p))
+    (let ((pulse-delay 0.03)
+          (pulse-iterations 10))
+      (pulse-momentary-highlight-one-line (point) 'my/jump-highlight)
+      (when (overlayp pulse-momentary-overlay)
+        (overlay-put pulse-momentary-overlay 'window (selected-window))))))
+
+(with-eval-after-load 'consult
+  (add-hook 'consult-after-jump-hook #'my/pulse-jump-line 90))
+
+(defun my/pulse-navigation-command ()
+  "Handle explicit jumps, excluding commands which only preview a location."
+  (when (or (memq this-command
+                  '(reftex-goto-label reftex-toc-goto-line reftex-toc-goto-line-and-hide
+                    TeX-next-error TeX-previous-error TeX-error-overview-jump-to-source
+                    flymake-goto-next-error flymake-goto-prev-error flymake-goto-diagnostic
+                    next-error previous-error occur-mode-goto-occurrence
+                    occur-mode-goto-occurrence-other-window
+                    xref-find-definitions xref-go-back xref-go-forward imenu))
+            (and (eq this-command 'reftex-view-crossref) (equal current-prefix-arg 2)))
+    (my/pulse-jump-line)))
+
+(add-hook 'post-command-hook #'my/pulse-navigation-command)
 #+end_src
 
 *** Restart
@@ -6670,6 +6740,51 @@ $0
       (forward-line 1)
       (should (equal (funcall hl-line-range-function) (cons (point) (point-max))))
       (should (equal (buffer-string) original)))))
+
+(ert-deftest my/config-jump-visual-line ()
+  (require 'pulse)
+  (my/config-with-latex (concat "@@" (apply #'concat (make-list (window-width) "text ")))
+    (should (memq #'recenter consult-after-jump-hook))
+    (should (memq #'my/pulse-jump-line consult-after-jump-hook))
+    (goto-char (cdr (my/tex-hl-line-range)))
+    ;; Examine the actual Pulse overlay without starting a graphical timer.
+    (let ((bounds (my/tex-hl-line-range)) (pulse-flag nil))
+      (cl-letf (((symbol-function 'pulse-available-p) (lambda () t)))
+        (unwind-protect
+            (progn
+              (dolist (this-command '(self-insert-command next-line reftex-toc-view-line))
+                (my/pulse-navigation-command)
+                (should-not pulse-momentary-overlay))
+              (cl-letf (((symbol-function 'active-minibuffer-window) #'selected-window))
+                (my/pulse-jump-line)
+                (should-not pulse-momentary-overlay))
+              (let ((this-command 'reftex-goto-label)) (my/pulse-navigation-command))
+              (should (< (point-min) (car bounds) (cdr bounds) (point-max)))
+              (should (= (overlay-start pulse-momentary-overlay) (car bounds)))
+              (should (= (overlay-end pulse-momentary-overlay) (cdr bounds)))
+              (should (eq (overlay-get pulse-momentary-overlay 'window) (selected-window)))
+              (should (eq (overlay-get pulse-momentary-overlay 'face) 'my/jump-highlight)))
+          (pulse-momentary-unhighlight))))))
+
+(ert-deftest my/config-auxiliary-windows ()
+  (save-window-excursion
+    (delete-other-windows)
+    (skip-unless (>= (window-total-height) (+ 15 window-min-height)))
+    (let ((width (window-total-width)) buffers bottom)
+      (unwind-protect
+          (dolist (spec '((help-mode . 15) (occur-mode . 12)
+                          (flymake-diagnostics-buffer-mode . 10) (helpful-mode . 15)
+                          (flymake-project-diagnostics-mode . 10) (TeX-error-overview-mode . 10)))
+            (let ((buffer (generate-new-buffer " *Config window check*")))
+              (push buffer buffers)
+              (with-current-buffer buffer (setq major-mode (car spec)))
+              (let ((window (display-buffer buffer)))
+                (should (eq (window-parameter window 'window-side) 'bottom))
+                (when bottom (should (eq window bottom)))
+                (setq bottom window)
+                (should (= (window-total-height window) (cdr spec)))
+                (should (= (window-total-width window) width (window-total-width))))))
+        (mapc #'kill-buffer buffers)))))
 
 (ert-deftest my/config-latex-local-scan ()
   (let ((prefix (apply #'concat (make-list 250 "Earlier. Unchanged.\n\n")))
