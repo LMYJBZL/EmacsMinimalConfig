@@ -553,14 +553,14 @@ Snippets 由本 Org 生成；=custom.el= 和 =abbrev_defs= 由 Emacs 保存，�
 
 ** Frame Defaults
 
-启动窗口和新建的图形窗口默认宽 87 列，占满所在屏幕的可用高度，水平居中打开。
+启动窗口和新建的图形窗口默认宽 87 列、高 50 行，贴靠所在屏幕可用区域的左边缘，垂直居中。
 87 列包含行号所占的空间。窗口创建后可手动移动和调整大小，TeX 正文随可用宽度折行。
 窗口外观参数只在 =early-init= 定义，其他字体与默认 fontset 在 init 中统一设置。
 菜单栏开关在 init 中设置，避免被 macOS 图形界面初始化覆盖。
 
 #+begin_src emacs-lisp
 (defconst my/frame-parameters
-  '((fullscreen . fullheight)
+  '((height . 50)
     (width . 87)
     (font . "Aporetic Sans Mono-13")
     (tool-bar-lines . 0)
@@ -577,15 +577,15 @@ Snippets 由本 Org 生成；=custom.el= 和 =abbrev_defs= 由 Emacs 保存，�
 (setq frame-resize-pixelwise t
       frame-inhibit-implied-resize t)
 
-(defun my/frame-center-horizontally (frame)
-  "Center a new top-level graphical FRAME horizontally in its work area."
+(defun my/frame-left-center (frame)
+  "Align a new graphical FRAME to the left and center it vertically in its work area."
   (when (and (display-graphic-p frame)
              (not (frame-parent frame))
              (not (eq (frame-parameter frame 'minibuffer) 'only)))
-    (modify-frame-parameters frame '((user-position . t) (left . 0.5) (top . 0.0)))))
+    (modify-frame-parameters frame '((user-position . t) (left . 0.0) (top . 0.5)))))
 
 ;; In early-init this hook also runs for the initial graphical frame.
-(add-hook 'after-make-frame-functions #'my/frame-center-horizontally)
+(add-hook 'after-make-frame-functions #'my/frame-left-center)
 
 ;; Finder opens reuse a visible file or scratch window before creating a frame.
 (setq ns-pop-up-frames 'fresh
@@ -3918,7 +3918,7 @@ Org files elsewhere always require confirmation."
 
 *** Frames
 
-frame 的 87 列宽度、全高显示、水平居中、边距和工具栏默认值统一在 early-init / Frame Defaults 设置。
+frame 的 87 列宽度、50 行高度、靠左垂直居中、边距和工具栏默认值统一在 early-init / Frame Defaults 设置。
 Visual Line 只在续行的左侧边栏显示蓝灰色弯箭头，右侧边栏保留给其他提示。
 访达双击文件由 Emacs 原生处理：文件已在可见 frame 中显示时复用该窗口，
 否则优先使用可见的 =*scratch*= 窗口；没有 scratch 窗口时再新建 frame。
